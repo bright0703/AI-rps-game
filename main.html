@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI 剪刀石頭布對戰</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f4f6f9;
+      color: #222;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 24px;
+      margin: 0;
+    }
+    h1 { margin-bottom: 8px; }
+    .scoreboard {
+      display: flex;
+      gap: 24px;
+      background: #fff;
+      padding: 12px 28px;
+      border-radius: 12px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.08);
+      margin-bottom: 20px;
+      font-size: 18px;
+      font-weight: bold;
+    }
+    .scoreboard span { color: #2563eb; }
+    .arena {
+      display: flex;
+      gap: 24px;
+      flex-wrap: wrap;
+      justify-content: center;
+      margin-bottom: 20px;
+    }
+    .card {
+      background: #fff;
+      padding: 16px;
+      border-radius: 14px;
+      box-shadow: 0 2px 10px rgba(0,0,0,0.08);
+      width: 260px;
+      text-align: center;
+    }
+    #webcam-container canvas {
+      border-radius: 10px;
+      width: 220px;
+      height: 220px;
+      background: #111;
+    }
+    .computer-box {
+      height: 220px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 88px;
+      background: #f0f4ff;
+      border-radius: 10px;
+    }
+    .status {
+      margin-top: 10px;
+      font-size: 16px;
+      font-weight: 600;
+      min-height: 24px;
+    }
+    #result-banner {
+      font-size: 24px;
+      font-weight: bold;
+      min-height: 36px;
+      margin-bottom: 16px;
+      color: #1e293b;
+    }
+    .controls { display: flex; gap: 12px; }
+    button {
+      padding: 12px 24px;
+      font-size: 16px;
+      font-weight: bold;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      background: #2563eb;
+      color: #fff;
+      transition: background 0.2s;
+    }
+    button:hover { background: #1d4ed8; }
+    button:disabled { background: #94a3b8; cursor: not-allowed; }
+  </style>
+</head>
+<body>
+
+  <h1>✌️ ✊ 🖐️ AI 剪刀石頭布</h1>
+
+  <div class="scoreboard">
+    <div>勝：<span id="win-count">0</span></div>
+    <div>負：<span id="lose-count">0</span></div>
+    <div>平手：<span id="draw-count">0</span></div>
+  </div>
+
+  <div id="result-banner">請先點擊「啟動攝影機」</div>
+
+  <div class="arena">
+    <div class="card">
+      <h3>你（攝影機）</h3>
+      <div id="webcam-container"></div>
+      <div class="status" id="player-prediction">等待啟動...</div>
+    </div>
+
+    <div class="card">
+      <h3>電腦</h3>
+      <div class="computer-box" id="computer-choice">🤖</div>
+      <div class="status" id="computer-label">準備中</div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <button id="start-btn" onclick="init()">啟動攝影機</button>
+    <button id="play-btn" onclick="playRound()" disabled>開始猜拳 (3秒)</button>
+  </div>
+
+  <!-- 載入 TensorFlow.js 與 Teachable Machine 函式庫 -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
+
+  <script>
+    // ⚠️ 請將下方網址換成你在 Teachable Machine 上傳模型後取得的網址（結尾需保留斜線 /）
+    const MODEL_URL = "https://teachablemachine.withgoogle.com/models/7X1wpqkUq/";
+
+    const EMOJI_MAP = { "剪刀": "✌️", "石頭": "✊", "布": "🖐️" };
+    const CHOICES = ["剪刀", "石頭", "布"];
+
+    let model, webcam;
+    let currentPrediction = "";
+    let wins = 0, losses = 0, draws = 0;
+    let isPlaying = false;
+
+    async function init() {
+      const startBtn = document.getElementById("start-btn");
+      const banner = document.getElementById("result-banner");
+      startBtn.disabled = true;
+      banner.innerText = "模型載入中，請稍候...";
+
+      try {
+        const modelURL = MODEL_URL + "model.json";
+        const metadataURL = MODEL_URL + "metadata.json";
+
+        model = await tmImage.load(modelURL, metadataURL);
+
+        // 啟動攝影機（鏡像翻轉）
+        webcam = new tmImage.Webcam(220, 220, true);
+        await webcam.setup();
+        await webcam.play();
+        window.requestAnimationFrame(loop);
+
+        document.getElementById("webcam-container").appendChild(webcam.canvas);
+        document.getElementById("play-btn").disabled = false;
+        banner.innerText = "準備好了！點擊「開始猜拳」";
+      } catch (err) {
+        banner.innerText = "載入失敗，請確認模型網址與攝影機權限";
+        startBtn.disabled = false;
+        console.error(err);
+      }
+    }
+
+    async function loop() {
+      webcam.update();
+      await predict();
+      window.requestAnimationFrame(loop);
+    }
+
+    async function predict() {
+      const predictions = await model.predict(webcam.canvas);
+      // 找出信心度最高的類別
+      let best = predictions[0];
+      for (let i = 1; i < predictions.length; i++) {
+        if (predictions[i].probability > best.probability) {
+          best = predictions[i];
+        }
+      }
+
+      currentPrediction = best.className;
+      const confidence = Math.round(best.probability * 100);
+      const emoji = EMOJI_MAP[currentPrediction] || "";
+      document.getElementById("player-prediction").innerText =
+        `偵測：${emoji} ${currentPrediction} (${confidence}%)`;
+    }
+
+    function playRound() {
+      if (isPlaying) return;
+      isPlaying = true;
+
+      const playBtn = document.getElementById("play-btn");
+      const banner = document.getElementById("result-banner");
+      const compBox = document.getElementById("computer-choice");
+      const compLabel = document.getElementById("computer-label");
+
+      playBtn.disabled = true;
+      compBox.innerText = "🎲";
+      compLabel.innerText = "思考中...";
+
+      let count = 3;
+      banner.innerText = `倒數 ${count}... 請比出手勢！`;
+
+      const timer = setInterval(() => {
+        count--;
+        if (count > 0) {
+          banner.innerText = `倒數 ${count}... 請比出手勢！`;
+        } else {
+          clearInterval(timer);
+          judgeGame();
+          isPlaying = false;
+          playBtn.disabled = false;
+        }
+      }, 1000);
+    }
+
+    function judgeGame() {
+      const playerMove = currentPrediction;
+      const computerMove = CHOICES[Math.floor(Math.random() * CHOICES.length)];
+
+      document.getElementById("computer-choice").innerText = EMOJI_MAP[computerMove];
+      document.getElementById("computer-label").innerText = `電腦出：${computerMove}`;
+
+      const banner = document.getElementById("result-banner");
+
+      if (!CHOICES.includes(playerMove)) {
+        banner.innerText = `辨識結果為「${playerMove}」，請再試一次！`;
+        return;
+      }
+
+      if (playerMove === computerMove) {
+        draws++;
+        banner.innerText = `🤝 平手！（你出${playerMove}，電腦出${computerMove}）`;
+      } else if (
+        (playerMove === "剪刀" && computerMove === "布") ||
+        (playerMove === "石頭" && computerMove === "剪刀") ||
+        (playerMove === "布" && computerMove === "石頭")
+      ) {
+        wins++;
+        banner.innerText = `🎉 你贏了！（${playerMove} 贏 ${computerMove}）`;
+      } else {
+        losses++;
+        banner.innerText = `😢 你輸了！（${computerMove} 贏 ${playerMove}）`;
+      }
+
+      document.getElementById("win-count").innerText = wins;
+      document.getElementById("lose-count").innerText = losses;
+      document.getElementById("draw-count").innerText = draws;
+    }
+  </script>
+</body>
+</html>
