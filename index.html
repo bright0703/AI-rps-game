@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AI 剪刀石頭布對戰</title>
+  <title>AI 猜拳｜無盡連勝挑戰</title>
   <style>
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -18,16 +18,23 @@
     h1 { margin-bottom: 8px; }
     .scoreboard {
       display: flex;
-      gap: 24px;
+      gap: 32px;
       background: #fff;
-      padding: 12px 28px;
+      padding: 14px 32px;
       border-radius: 12px;
       box-shadow: 0 2px 8px rgba(0,0,0,0.08);
-      margin-bottom: 20px;
+      margin-bottom: 16px;
       font-size: 18px;
       font-weight: bold;
     }
-    .scoreboard span { color: #2563eb; }
+    .scoreboard span { color: #2563eb; font-size: 22px; }
+    .scoreboard .best { color: #d97706; }
+    .speed-badge {
+      font-size: 14px;
+      color: #64748b;
+      margin-bottom: 12px;
+      font-weight: 600;
+    }
     .arena {
       display: flex;
       gap: 24px;
@@ -68,8 +75,9 @@
       font-size: 24px;
       font-weight: bold;
       min-height: 36px;
-      margin-bottom: 16px;
+      margin-bottom: 8px;
       color: #1e293b;
+      text-align: center;
     }
     .controls { display: flex; gap: 12px; }
     button {
@@ -92,12 +100,12 @@
   <h1>✌️ ✊ 🖐️ AI 剪刀石頭布</h1>
 
   <div class="scoreboard">
-    <div>勝：<span id="win-count">0</span></div>
-    <div>負：<span id="lose-count">0</span></div>
-    <div>平手：<span id="draw-count">0</span></div>
+    <div>🔥 本次連勝：<span id="current-streak">0</span></div>
+    <div>🏆 最高連勝：<span class="best" id="best-streak">0</span></div>
   </div>
 
   <div id="result-banner">請先點擊「啟動攝影機」</div>
+  <div class="speed-badge" id="speed-info">目前倒數速度：3.0 秒</div>
 
   <div class="arena">
     <div class="card">
@@ -115,7 +123,7 @@
 
   <div class="controls">
     <button id="start-btn" onclick="init()">啟動攝影機</button>
-    <button id="play-btn" onclick="playRound()" disabled>開始猜拳 (3秒)</button>
+    <button id="play-btn" onclick="startChallenge()" disabled>開始連勝挑戰</button>
   </div>
 
   <!-- 載入 TensorFlow.js 與 Teachable Machine 函式庫 -->
@@ -123,7 +131,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
 
   <script>
-    // ⚠️ 請將下方網址換成你在 Teachable Machine 上傳模型後取得的網址（結尾需保留斜線 /）
+    // ⚠️ 請將下方網址換成你的 Teachable Machine 模型網址（結尾需保留斜線 /）
     const MODEL_URL = "https://teachablemachine.withgoogle.com/models/7X1wpqkUq/";
 
     const EMOJI_MAP = { "剪刀": "✌️", "石頭": "✊", "布": "🖐️" };
@@ -131,10 +139,67 @@
 
     let model, webcam;
     let currentPrediction = "";
-    let wins = 0, losses = 0, draws = 0;
+    let currentStreak = 0;
+    let bestStreak = Number(localStorage.getItem("rps_best_streak") || 0);
     let isPlaying = false;
+    let audioCtx = null;
 
+    document.getElementById("best-streak").innerText = bestStreak;
+
+    // --- Web Audio API 音效系統（無需外部音檔） ---
+    function initAudio() {
+      if (!audioCtx) {
+        audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      }
+      if (audioCtx.state === "suspended") {
+        audioCtx.resume();
+      }
+    }
+
+    function playTone(freq, duration, type = "sine", startTimeOffset = 0, volume = 0.2) {
+      if (!audioCtx) return;
+      const now = audioCtx.currentTime + startTimeOffset;
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      gain.gain.setValueAtTime(volume, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start(now);
+      osc.stop(now + duration);
+    }
+
+    // 倒數提示音
+    function playTickSound() {
+      playTone(600, 0.08, "triangle", 0, 0.15);
+    }
+
+    // 連勝音效：連勝越高，音階越往上爬
+    function playWinSound(streak) {
+      const baseFreq = Math.min(440 + streak * 35, 880);
+      playTone(baseFreq, 0.12, "sine", 0, 0.2);
+      playTone(baseFreq * 1.25, 0.12, "sine", 0.09, 0.2);
+      playTone(baseFreq * 1.5, 0.22, "triangle", 0.18, 0.25);
+    }
+
+    // 平手音效
+    function playDrawSound() {
+      playTone(440, 0.1, "sine", 0, 0.15);
+      playTone(440, 0.1, "sine", 0.12, 0.15);
+    }
+
+    // 落敗音效
+    function playLoseSound() {
+      playTone(350, 0.18, "sawtooth", 0, 0.15);
+      playTone(280, 0.18, "sawtooth", 0.16, 0.15);
+      playTone(200, 0.35, "sawtooth", 0.32, 0.18);
+    }
+
+    // --- Teachable Machine 初始化 ---
     async function init() {
+      initAudio();
       const startBtn = document.getElementById("start-btn");
       const banner = document.getElementById("result-banner");
       startBtn.disabled = true;
@@ -143,10 +208,8 @@
       try {
         const modelURL = MODEL_URL + "model.json";
         const metadataURL = MODEL_URL + "metadata.json";
-
         model = await tmImage.load(modelURL, metadataURL);
 
-        // 啟動攝影機（鏡像翻轉）
         webcam = new tmImage.Webcam(220, 220, true);
         await webcam.setup();
         await webcam.play();
@@ -154,7 +217,7 @@
 
         document.getElementById("webcam-container").appendChild(webcam.canvas);
         document.getElementById("play-btn").disabled = false;
-        banner.innerText = "準備好了！點擊「開始猜拳」";
+        banner.innerText = "準備好了！點擊「開始連勝挑戰」";
       } catch (err) {
         banner.innerText = "載入失敗，請確認模型網址與攝影機權限";
         startBtn.disabled = false;
@@ -170,14 +233,12 @@
 
     async function predict() {
       const predictions = await model.predict(webcam.canvas);
-      // 找出信心度最高的類別
       let best = predictions[0];
       for (let i = 1; i < predictions.length; i++) {
         if (predictions[i].probability > best.probability) {
           best = predictions[i];
         }
       }
-
       currentPrediction = best.className;
       const confidence = Math.round(best.probability * 100);
       const emoji = EMOJI_MAP[currentPrediction] || "";
@@ -185,33 +246,54 @@
         `偵測：${emoji} ${currentPrediction} (${confidence}%)`;
     }
 
-    function playRound() {
-      if (isPlaying) return;
-      isPlaying = true;
+    // --- 遊戲核心邏輯 ---
+    function getCountdownTotalMs() {
+      // 從 3000ms 開始，每連勝 1 次加快 250ms，最快到 1000ms（8 連勝達極速）
+      return Math.max(1000, 3000 - currentStreak * 250);
+    }
 
-      const playBtn = document.getElementById("play-btn");
+    function updateScoreUI() {
+      document.getElementById("current-streak").innerText = currentStreak;
+      document.getElementById("best-streak").innerText = bestStreak;
+      const sec = (getCountdownTotalMs() / 1000).toFixed(1);
+      document.getElementById("speed-info").innerText = `目前倒數速度：${sec} 秒`;
+    }
+
+    function startChallenge() {
+      if (isPlaying) return;
+      initAudio();
+      isPlaying = true;
+      currentStreak = 0;
+      updateScoreUI();
+      document.getElementById("play-btn").disabled = true;
+      runNextRound();
+    }
+
+    function runNextRound() {
       const banner = document.getElementById("result-banner");
       const compBox = document.getElementById("computer-choice");
       const compLabel = document.getElementById("computer-label");
 
-      playBtn.disabled = true;
       compBox.innerText = "🎲";
-      compLabel.innerText = "思考中...";
+      compLabel.innerText = "準備出拳...";
 
+      const totalMs = getCountdownTotalMs();
+      const stepMs = totalMs / 3;
       let count = 3;
-      banner.innerText = `倒數 ${count}... 請比出手勢！`;
+
+      banner.innerText = `倒數 ${count}...`;
+      playTickSound();
 
       const timer = setInterval(() => {
         count--;
         if (count > 0) {
-          banner.innerText = `倒數 ${count}... 請比出手勢！`;
+          banner.innerText = `倒數 ${count}...`;
+          playTickSound();
         } else {
           clearInterval(timer);
           judgeGame();
-          isPlaying = false;
-          playBtn.disabled = false;
         }
-      }, 1000);
+      }, stepMs);
     }
 
     function judgeGame() {
@@ -223,29 +305,43 @@
 
       const banner = document.getElementById("result-banner");
 
+      // 若偵測不到有效手勢，視為重來不中斷連勝
       if (!CHOICES.includes(playerMove)) {
-        banner.innerText = `辨識結果為「${playerMove}」，請再試一次！`;
+        banner.innerText = `⚠️ 沒看清楚手勢，準備再來一次！`;
+        playDrawSound();
+        setTimeout(runNextRound, 1200);
         return;
       }
 
       if (playerMove === computerMove) {
-        draws++;
-        banner.innerText = `🤝 平手！（你出${playerMove}，電腦出${computerMove}）`;
+        // 平手：繼續但不算連勝
+        playDrawSound();
+        banner.innerText = `🤝 平手！（${playerMove} vs ${computerMove}）繼續下一回合！`;
+        setTimeout(runNextRound, 1200);
       } else if (
         (playerMove === "剪刀" && computerMove === "布") ||
         (playerMove === "石頭" && computerMove === "剪刀") ||
         (playerMove === "布" && computerMove === "石頭")
       ) {
-        wins++;
-        banner.innerText = `🎉 你贏了！（${playerMove} 贏 ${computerMove}）`;
+        // 勝利：連勝 +1、更新最高紀錄、繼續下一回合
+        currentStreak++;
+        if (currentStreak > bestStreak) {
+          bestStreak = currentStreak;
+          localStorage.setItem("rps_best_streak", bestStreak);
+        }
+        updateScoreUI();
+        playWinSound(currentStreak);
+        banner.innerText = `🔥 ${currentStreak} 連勝！（${playerMove} 贏 ${computerMove}）`;
+        setTimeout(runNextRound, 1200);
       } else {
-        losses++;
-        banner.innerText = `😢 你輸了！（${computerMove} 贏 ${playerMove}）`;
+        // 輸掉：結束挑戰
+        playLoseSound();
+        banner.innerText = `💀 挑戰結束！共達成 ${currentStreak} 連勝（${computerMove} 贏 ${playerMove}）`;
+        isPlaying = false;
+        const playBtn = document.getElementById("play-btn");
+        playBtn.innerText = "重新挑戰";
+        playBtn.disabled = false;
       }
-
-      document.getElementById("win-count").innerText = wins;
-      document.getElementById("lose-count").innerText = losses;
-      document.getElementById("draw-count").innerText = draws;
     }
   </script>
 </body>
